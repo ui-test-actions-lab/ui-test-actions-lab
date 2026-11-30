@@ -1,0 +1,36 @@
+name: upstream-tests
+run-name: upstream unit suite · ${{ matrix.ref }}
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/upstream-tests.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  tests:
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [v4.4.2, main]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out ui-test-actions at ${{ matrix.ref }}
+        uses: actions/checkout@v4
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: ${{ matrix.ref }}
+          path: vendor/ui-test-actions
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install the test dependency the project declares
+        run: python -m pip install Pillow==12.2.0
+      - name: Run the project's unit suite as a consumer sees it
+        working-directory: vendor/ui-test-actions
+        run: python -m unittest discover -s tests -v 2>&1 | tail -60

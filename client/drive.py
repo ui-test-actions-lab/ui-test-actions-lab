@@ -76,7 +76,7 @@ def main() -> int:
         commands = caps.get("commands") or caps.get("result", {}).get("commands") or []
         summary["steps"]["capabilities"] = len(commands)
 
-        snap = ui.inspect(format="compact", interactive_only=True)["result"]
+        snap = ui.inspect(format="compact", interactive_only=False)["result"]
         baseline = snap.get("snapshot_id")
         (evidence / "snapshot.json").write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
         summary["steps"]["snapshot_elements"] = len(snap.get("elements") or snap.get("nodes") or [])
@@ -97,7 +97,10 @@ def main() -> int:
         summary["steps"]["settled"] = bool(settled)
         if baseline:
             diff = ui.diff(from_snapshot_id=baseline, format="compact")["result"]
-            summary["steps"]["diff"] = {k: diff.get(k) for k in ("added", "removed", "changed") if k in diff}
+            summary["steps"]["diff_counts"] = diff.get("counts")
+            summary["steps"]["diff_unchanged"] = diff.get("unchanged")
+            summary["steps"]["diff_text"] = diff.get("text")
+            (evidence / "diff.txt").write_text((diff.get("text") or "") + "\n", encoding="utf-8")
 
         ui.action("clipboard.set", {"text": UNICODE})
         summary["steps"]["clipboard_roundtrip"] = ui.action("clipboard.get", {})["result"]["text"] == UNICODE
@@ -122,7 +125,13 @@ def main() -> int:
         replay = ui.batch(steps, request_id=request_id)
         summary["steps"]["batch_completed"] = first.get("completed")
         summary["steps"]["batch_replay_idempotent"] = first == replay
-        summary["ok"] = True
+        summary["ok"] = bool(
+            summary["steps"].get("status_after_apply")
+            and summary["steps"].get("clipboard_roundtrip")
+            and summary["steps"].get("file_exchange_roundtrip")
+            and summary["steps"].get("diff_unchanged") is False
+            and summary["steps"].get("batch_replay_idempotent")
+        )
     except Exception as exc:  # noqa: BLE001 - evidence first, then re-raise
         summary["error"] = f"{type(exc).__name__}: {exc}"
         summary["traceback"] = traceback.format_exc()
