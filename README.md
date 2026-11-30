@@ -59,6 +59,16 @@ The fixtures are deliberately boring: one text field, one checkbox, Apply and
 Reset, and a status readout. Every control has a stable accessible name, so the
 client can use semantic selectors instead of coordinates.
 
+## Platform notes the lab has paid for
+
+- **Windows (UIA):** a control's caption and its value can be two sibling nodes.
+  The `Status` label and the `AFTER: ...` text are separate panes, so an
+  assertion pinned to the labelled node times out even though the app updated
+  correctly. Assert with a bare `{"text_contains": "..."}` selector, or scan a
+  fresh snapshot, when the value may live in a different node than the label.
+- **Android:** the fixture's `build.sh` creates its own output directory before
+  packaging; `aapt package -F` will not create a missing parent path.
+
 ## Pinning
 
 Workflows pin the action to a release tag (`v4.4.2`) and check the same revision

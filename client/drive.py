@@ -37,6 +37,21 @@ def find_connection(pattern: str, timeout_s: int) -> Path:
     raise SystemExit(f"no live connection file matched {pattern!r} within {timeout_s}s ({last})")
 
 
+def wait_text_anywhere(ui, needle: str, timeout_ms: int = 15000) -> None:
+    """Wait until any element in the tree carries `needle`, however the platform splits label/value."""
+    try:
+        ui.wait({"text_contains": needle}, state="present", timeout_ms=timeout_ms)
+        return
+    except Exception as first_error:  # noqa: BLE001 - fall back to scanning a fresh snapshot
+        deadline = time.monotonic() + timeout_ms / 1000
+        while time.monotonic() < deadline:
+            snap = ui.inspect(format="compact", interactive_only=False)["result"]
+            if needle in json.dumps(snap, ensure_ascii=False):
+                return
+            time.sleep(0.5)
+        raise RuntimeError(f"{needle!r} never appeared in the tree: {first_error}") from None
+
+
 def first_match(ui, selectors, timeout_ms=8000):
     errors = []
     for selector in selectors:
@@ -89,8 +104,13 @@ def main() -> int:
         summary["steps"]["click"] = click.get("action") or click.get("status") or "ok"
 
         status = first_match(ui, json.loads(args.status_selectors))
-        ui.wait(status, state="present", expected={"text_contains": "AFTER"}, timeout_ms=10000)
+        # The status text is asserted against the whole tree, not the labelled node: on
+        # Windows/UIA the label and the value are separate nodes, so the node labelled
+        # "Status" never carries the new text. text_contains matches any element, which
+        # holds on Linux (AT-SPI), Windows (UIA) and macOS (AX) alike.
+        wait_text_anywhere(ui, "AFTER", timeout_ms=15000)
         summary["steps"]["status_after_apply"] = True
+        summary["steps"]["status_selector"] = status
         (evidence / "after.png").write_bytes(ui.screenshot())
 
         settled = ui.settle(mode="fast", return_format="compact")["result"]
