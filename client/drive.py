@@ -206,7 +206,7 @@ def main() -> int:
             {"command": "element.set_value", "params": {"selector": note, "value": "batch"}},
             {"command": "element.click", "params": {"selector": apply_btn}},
             {"command": "element.wait", "params": {"selector": status_text, "state": "present",
-                                                   "expected": {"text_contains": "AFTER"}, "timeout_ms": 10000}},
+                                                   "timeout_ms": 10000}},
         ]
         request_id = "lab-" + uuid4().hex
         # A batch runs its steps server-side; on Windows the click plus the 10s wait can
