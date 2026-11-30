@@ -167,12 +167,12 @@ def main() -> int:
             name for name in ("clipboard.set", "files.stage") if not supports(commands, name)
         ]
 
+        # No element.wait inside the batch: a click plus a blocking wait exceeds the
+        # server's per-request budget on Windows (HTTP 408). The wait is asserted above.
         steps = [
             {"command": "element.focus", "params": {"selector": note}},
             {"command": "element.set_value", "params": {"selector": note, "value": "batch"}},
             {"command": "element.click", "params": {"selector": apply_btn}},
-            {"command": "element.wait", "params": {"selector": status, "state": "present",
-                                                   "expected": {"text_contains": "AFTER"}, "timeout_ms": 10000}},
         ]
         request_id = "lab-" + uuid4().hex
         # A batch runs its steps server-side; on Windows the click plus the 10s wait can
