@@ -1,0 +1,8 @@
+evidence/
+vendor/
+fixture-ready
+fixture-state.json
+fixture.log
+client.log
+*.pid
+__pycache__/

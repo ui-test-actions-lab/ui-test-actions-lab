@@ -1,0 +1,144 @@
+#!/usr/bin/env python3
+"""Unattended ui-test-actions client.
+
+Waits for the live session connection file, drives the app through the Python SDK,
+writes evidence, and closes the session so the workflow job can finish.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import glob
+import json
+import os
+import sys
+import time
+import traceback
+from pathlib import Path
+from uuid import uuid4
+
+UNICODE = "CI • ١٢٣ مرحبا 🌍"
+
+
+def find_connection(pattern: str, timeout_s: int) -> Path:
+    deadline = time.monotonic() + timeout_s
+    last = ""
+    while time.monotonic() < deadline:
+        for hit in sorted(glob.glob(pattern, recursive=True)):
+            try:
+                data = json.loads(Path(hit).read_text(encoding="utf-8"))
+            except (OSError, ValueError) as exc:
+                last = f"{hit}: {exc}"
+                continue
+            if data.get("session_id"):
+                return Path(hit)
+        time.sleep(0.5)
+    raise SystemExit(f"no live connection file matched {pattern!r} within {timeout_s}s ({last})")
+
+
+def first_match(ui, selectors, timeout_ms=8000):
+    errors = []
+    for selector in selectors:
+        try:
+            ui.wait(selector, state="present", timeout_ms=timeout_ms)
+            return selector
+        except Exception as exc:  # noqa: BLE001 - try the next candidate
+            errors.append(f"{selector}: {exc}")
+    raise RuntimeError("no selector matched -> " + " | ".join(errors))
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wait-connection", required=True, help="glob for the connection file")
+    parser.add_argument("--token-file", required=True)
+    parser.add_argument("--evidence", default="evidence")
+    parser.add_argument("--wait-seconds", type=int, default=900)
+    parser.add_argument("--note-selectors", default='[{"label":"Note"},{"name":"Note"},{"role":"text_field"},{"role":"textbox"}]')
+    parser.add_argument("--apply-selectors", default='[{"label":"Apply"},{"name":"Apply"},{"text_contains":"Apply"}]')
+    parser.add_argument("--status-selectors", default='[{"label":"Status"},{"name":"Status"}]')
+    args = parser.parse_args()
+
+    evidence = Path(args.evidence)
+    evidence.mkdir(parents=True, exist_ok=True)
+    summary: dict = {"steps": {}, "ok": False}
+
+    connection = find_connection(args.wait_connection, args.wait_seconds)
+    summary["connection"] = str(connection)
+    sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "vendor" / "ui-test-actions"))
+    from ui_sdk import LiveUI  # noqa: E402 - needs the vendored path first
+
+    ui = LiveUI.open(connection, args.token_file)
+    try:
+        info = ui.device_info()["result"]
+        summary["device"] = {k: info[k] for k in ("platform", "name", "target") if k in info}
+        caps = ui.capabilities()
+        commands = caps.get("commands") or caps.get("result", {}).get("commands") or []
+        summary["steps"]["capabilities"] = len(commands)
+
+        snap = ui.inspect(format="compact", interactive_only=True)["result"]
+        baseline = snap.get("snapshot_id")
+        (evidence / "snapshot.json").write_text(json.dumps(snap, indent=2) + "\n", encoding="utf-8")
+        summary["steps"]["snapshot_elements"] = len(snap.get("elements") or snap.get("nodes") or [])
+        (evidence / "before.png").write_bytes(ui.screenshot())
+
+        note = first_match(ui, json.loads(args.note_selectors))
+        ui.action("element.set_value", {"selector": note, "value": UNICODE})
+        apply_btn = first_match(ui, json.loads(args.apply_selectors))
+        click = ui.click(apply_btn, settle="fast", return_diff=True)["result"]
+        summary["steps"]["click"] = click.get("action") or click.get("status") or "ok"
+
+        status = first_match(ui, json.loads(args.status_selectors))
+        ui.wait(status, state="present", expected={"text_contains": "AFTER"}, timeout_ms=10000)
+        summary["steps"]["status_after_apply"] = True
+        (evidence / "after.png").write_bytes(ui.screenshot())
+
+        settled = ui.settle(mode="fast", return_format="compact")["result"]
+        summary["steps"]["settled"] = bool(settled)
+        if baseline:
+            diff = ui.diff(from_snapshot_id=baseline, format="compact")["result"]
+            summary["steps"]["diff"] = {k: diff.get(k) for k in ("added", "removed", "changed") if k in diff}
+
+        ui.action("clipboard.set", {"text": UNICODE})
+        summary["steps"]["clipboard_roundtrip"] = ui.action("clipboard.get", {})["result"]["text"] == UNICODE
+
+        name = "lab-" + uuid4().hex[:8] + ".txt"
+        payload = base64.b64encode(UNICODE.encode("utf-8")).decode("ascii")
+        ui.action("files.stage", {"name": name, "base64": payload})
+        summary["steps"]["file_exchange_roundtrip"] = ui.action("files.read", {"name": name})["result"]["base64"] == payload
+        summary["steps"]["file_listed"] = any(
+            item.get("name") == name for item in ui.action("files.list", {})["result"]["entries"]
+        )
+
+        steps = [
+            {"command": "element.focus", "params": {"selector": note}},
+            {"command": "element.set_value", "params": {"selector": note, "value": "batch"}},
+            {"command": "element.click", "params": {"selector": apply_btn}},
+            {"command": "element.wait", "params": {"selector": status, "state": "present",
+                                                   "expected": {"text_contains": "AFTER"}, "timeout_ms": 10000}},
+        ]
+        request_id = "lab-" + uuid4().hex
+        first = ui.batch(steps, request_id=request_id)
+        replay = ui.batch(steps, request_id=request_id)
+        summary["steps"]["batch_completed"] = first.get("completed")
+        summary["steps"]["batch_replay_idempotent"] = first == replay
+        summary["ok"] = True
+    except Exception as exc:  # noqa: BLE001 - evidence first, then re-raise
+        summary["error"] = f"{type(exc).__name__}: {exc}"
+        summary["traceback"] = traceback.format_exc()
+        try:
+            (evidence / "failure.png").write_bytes(ui.screenshot())
+        except Exception:  # noqa: BLE001
+            pass
+    finally:
+        (evidence / "summary.json").write_text(json.dumps(summary, indent=2) + "\n", encoding="utf-8")
+        print(json.dumps(summary, indent=2))
+        try:
+            ui.close_session()
+        except Exception as exc:  # noqa: BLE001
+            print(f"close_session failed: {exc}", file=sys.stderr)
+    return 0 if summary["ok"] else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,0 +1,85 @@
+name: desktop-linux
+run-name: Linux desktop · ${{ inputs.transport || 'auto' }}
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      transport:
+        description: Session transport
+        type: choice
+        options: [auto, local, cloudflare-quick]
+        default: auto
+permissions:
+  contents: read
+jobs:
+  linux:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out the pinned action revision
+        uses: actions/checkout@v4
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: v4.4.2
+          path: vendor/ui-test-actions
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Install GTK fixture dependencies
+        run: |
+          sudo apt-get -o DPkg::Lock::Timeout=60 update
+          sudo apt-get -o DPkg::Lock::Timeout=60 install -y --no-install-recommends \
+            python3-gi gir1.2-gtk-3.0
+      - name: Mint a fresh session token
+        run: |
+          python - <<'PY'
+          import hashlib, os, pathlib, secrets
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          token = secrets.token_hex(32)
+          (tmp / "ui.token").write_text(token)
+          (tmp / "ui.token.sha256").write_text(hashlib.sha256(token.encode()).hexdigest())
+          os.chmod(tmp / "ui.token", 0o600)
+          PY
+          echo "UI_TOKEN_SHA256=$(cat "$RUNNER_TEMP/ui.token.sha256")" >> "$GITHUB_ENV"
+      - name: Start the unattended client
+        run: |
+          mkdir -p evidence
+          python client/drive.py \
+            --wait-connection "$RUNNER_TEMP/ui-session-*/connection.json" \
+            --token-file "$RUNNER_TEMP/ui.token" \
+            --evidence evidence > evidence/client.log 2>&1 &
+          echo $! > evidence/client.pid
+      - name: Open the live UI session
+        uses: ui-test-actions/ui-test-actions@v4.4.2
+        with:
+          target: linux
+          token-sha256: ${{ env.UI_TOKEN_SHA256 }}
+          transport: ${{ inputs.transport || 'auto' }}
+          duration-minutes: '6'
+          file-exchange: '1'
+          display-size: 1280x800
+          launch: |
+            /usr/bin/python3 fixtures/linux/app.py fixture-ready > fixture.log 2>&1 &
+          ready: test -f fixture-ready || { cat fixture.log >&2; false; }
+      - name: Assert the client result
+        if: always()
+        run: |
+          pid=$(cat evidence/client.pid)
+          for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          cat evidence/client.log || true
+          test -f evidence/summary.json
+          python -c "import json,sys; d=json.load(open('evidence/summary.json')); sys.exit(0 if d.get('ok') else 1)"
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: linux-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
