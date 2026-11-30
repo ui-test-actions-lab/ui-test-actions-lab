@@ -167,18 +167,23 @@ def main() -> int:
             name for name in ("clipboard.set", "files.stage") if not supports(commands, name)
         ]
 
-        # No element.wait inside the batch: a click plus a blocking wait exceeds the
-        # server's per-request budget on Windows (HTTP 408). The wait is asserted above.
+        # A batch carries a click plus a blocking wait: the use case that first failed on
+        # Windows. The two timeouts are separate. `timeout_ms` is the server's batch budget
+        # (automation.py reads request["timeout_ms"], default 30s); `timeout` is the
+        # client's HTTP request timeout. Leaving the HTTP timeout at its default makes a
+        # slow but legal batch surface as HTTP 408 http_error, so both are set here.
         steps = [
             {"command": "element.focus", "params": {"selector": note}},
             {"command": "element.set_value", "params": {"selector": note, "value": "batch"}},
             {"command": "element.click", "params": {"selector": apply_btn}},
+            {"command": "element.wait", "params": {"selector": status, "state": "present",
+                                                   "expected": {"text_contains": "AFTER"}, "timeout_ms": 10000}},
         ]
         request_id = "lab-" + uuid4().hex
         # A batch runs its steps server-side; on Windows the click plus the 10s wait can
         # outlive the client's default request timeout, so allow it room.
-        first = ui.batch(steps, request_id=request_id, timeout_ms=60000)
-        replay = ui.batch(steps, request_id=request_id, timeout_ms=60000)
+        first = ui.batch(steps, request_id=request_id, timeout_ms=60000, timeout=120)
+        replay = ui.batch(steps, request_id=request_id, timeout_ms=60000, timeout=120)
         summary["steps"]["batch_completed"] = first.get("completed")
         summary["steps"]["batch_replay_idempotent"] = first == replay
         # The structural diff is informational: for a small tree it legitimately comes
