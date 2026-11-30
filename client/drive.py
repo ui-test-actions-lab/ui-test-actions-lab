@@ -52,6 +52,19 @@ def wait_text_anywhere(ui, needle: str, timeout_ms: int = 15000) -> None:
         raise RuntimeError(f"{needle!r} never appeared in the tree: {first_error}") from None
 
 
+def connect_with_retry(ui, attempts: int = 60, delay: float = 1.0):
+    """The connection file can appear before the in-job server answers requests."""
+    last = None
+    for _ in range(attempts):
+        try:
+            ui.device_info()
+            return
+        except Exception as exc:  # noqa: BLE001 - retry until the server is up
+            last = exc
+            time.sleep(delay)
+    raise RuntimeError(f"session never answered: {last}")
+
+
 def first_match(ui, selectors, timeout_ms=8000):
     errors = []
     for selector in selectors:
@@ -85,6 +98,7 @@ def main() -> int:
 
     ui = LiveUI.open(connection, args.token_file)
     try:
+        connect_with_retry(ui)
         info = ui.device_info()["result"]
         summary["device"] = {k: info[k] for k in ("platform", "name", "target") if k in info}
         caps = ui.capabilities()
