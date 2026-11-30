@@ -5,7 +5,7 @@ output="${1:?provide an output directory}"
 sdk="${ANDROID_HOME:?ANDROID_HOME must point to the SDK}"
 tools="$sdk/build-tools/35.0.0"
 platform="$sdk/platforms/android-35/android.jar"
-mkdir -p "$output/classes" "$output/dex"
+mkdir -p "$output" "$output/classes" "$output/dex"
 javac --release 8 -encoding UTF-8 -classpath "$platform" -d "$output/classes" "$src/MainActivity.java"
 "$tools/d8" --lib "$platform" --min-api 26 --output "$output/dex" "$output/classes/dev/lab/fixture/"*.class
 "$tools/aapt" package -f -M "$src/AndroidManifest.xml" -I "$platform" -F "$output/fixture.apk"
