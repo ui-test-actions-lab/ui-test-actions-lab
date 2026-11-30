@@ -175,8 +175,10 @@ def main() -> int:
                                                    "expected": {"text_contains": "AFTER"}, "timeout_ms": 10000}},
         ]
         request_id = "lab-" + uuid4().hex
-        first = ui.batch(steps, request_id=request_id)
-        replay = ui.batch(steps, request_id=request_id)
+        # A batch runs its steps server-side; on Windows the click plus the 10s wait can
+        # outlive the client's default request timeout, so allow it room.
+        first = ui.batch(steps, request_id=request_id, timeout_ms=60000)
+        replay = ui.batch(steps, request_id=request_id, timeout_ms=60000)
         summary["steps"]["batch_completed"] = first.get("completed")
         summary["steps"]["batch_replay_idempotent"] = first == replay
         # The structural diff is informational: for a small tree it legitimately comes
