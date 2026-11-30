@@ -52,6 +52,31 @@ def wait_text_anywhere(ui, needle: str, timeout_ms: int = 15000) -> None:
         raise RuntimeError(f"{needle!r} never appeared in the tree: {first_error}") from None
 
 
+def batch_with_evidence(ui, steps, request_id, summary):
+    """Run a batch and keep the server's per-step report even when a step fails.
+
+    A batch that fails a step answers with that step's HTTP status and a body shaped
+    like a normal batch result (no `error` object), so the SDK reports only
+    "HTTP 408 (http_error)" and the step detail is lost. The body still names the
+    step that failed, so record it before re-raising.
+    """
+    try:
+        return ui.batch(steps, request_id=request_id, timeout_ms=60000, timeout=120)
+    except Exception as exc:  # noqa: BLE001 - evidence first, then re-raise
+        payload = getattr(exc, "payload", None)
+        if isinstance(payload, dict) and isinstance(payload.get("steps"), list):
+            summary["steps"]["batch_completed_before_failure"] = payload.get("completed")
+            summary["steps"]["batch_failed_step"] = next(
+                (
+                    {"step": s.get("step_id"), "command": s.get("command"), "error": s.get("error")}
+                    for s in payload["steps"]
+                    if not s.get("ok")
+                ),
+                None,
+            )
+        raise
+
+
 def connect_with_retry(ui, attempts: int = 60, delay: float = 1.0):
     """The connection file can appear before the in-job server answers requests."""
     last = None
@@ -172,18 +197,22 @@ def main() -> int:
         # (automation.py reads request["timeout_ms"], default 30s); `timeout` is the
         # client's HTTP request timeout. Leaving the HTTP timeout at its default makes a
         # slow but legal batch surface as HTTP 408 http_error, so both are set here.
+        # The wait targets the text itself, not the node labelled "Status": on Windows/UIA
+        # the label and the value are sibling nodes, so a wait scoped to the label never
+        # sees the new text (the same reason wait_text_anywhere scans the whole tree).
+        status_text = {"text_contains": "AFTER"}
         steps = [
             {"command": "element.focus", "params": {"selector": note}},
             {"command": "element.set_value", "params": {"selector": note, "value": "batch"}},
             {"command": "element.click", "params": {"selector": apply_btn}},
-            {"command": "element.wait", "params": {"selector": status, "state": "present",
+            {"command": "element.wait", "params": {"selector": status_text, "state": "present",
                                                    "expected": {"text_contains": "AFTER"}, "timeout_ms": 10000}},
         ]
         request_id = "lab-" + uuid4().hex
         # A batch runs its steps server-side; on Windows the click plus the 10s wait can
         # outlive the client's default request timeout, so allow it room.
-        first = ui.batch(steps, request_id=request_id, timeout_ms=60000, timeout=120)
-        replay = ui.batch(steps, request_id=request_id, timeout_ms=60000, timeout=120)
+        first = batch_with_evidence(ui, steps, request_id, summary)
+        replay = batch_with_evidence(ui, steps, request_id, summary)
         summary["steps"]["batch_completed"] = first.get("completed")
         summary["steps"]["batch_replay_idempotent"] = first == replay
         # The structural diff is informational: for a small tree it legitimately comes
