@@ -56,7 +56,7 @@ def main() -> int:
     parser.add_argument("--wait-seconds", type=int, default=900)
     parser.add_argument("--note-selectors", default='[{"label":"Note"},{"name":"Note"},{"role":"text_field"},{"role":"textbox"}]')
     parser.add_argument("--apply-selectors", default='[{"label":"Apply"},{"name":"Apply"},{"text_contains":"Apply"}]')
-    parser.add_argument("--status-selectors", default='[{"label":"Status"},{"name":"Status"}]')
+    parser.add_argument("--status-selectors", default='[{"accessibility_id":"Status"},{"id":"Status"},{"label":"Status"},{"name":"Status"}]')
     args = parser.parse_args()
 
     evidence = Path(args.evidence)

@@ -1,0 +1,104 @@
+name: android
+run-name: Android emulator use case
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/android.yml', 'client/**', 'fixtures/android/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  android:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check out the pinned action revision
+        uses: actions/checkout@v4
+        with:
+          repository: ui-test-actions/ui-test-actions
+          ref: v4.4.2
+          path: vendor/ui-test-actions
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Boot the emulator and build the fixture
+        shell: bash
+        run: |
+          sudo chmod a+rw /dev/kvm
+          image='system-images;android-35;google_apis;x86_64'
+          tools="$ANDROID_HOME/cmdline-tools/latest/bin"
+          "$tools/sdkmanager" emulator "$image" 'platforms;android-35' 'build-tools;35.0.0'
+          export PATH="$ANDROID_HOME/platform-tools:$PATH"
+          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+          export ANDROID_USER_HOME="$HOME/.android"
+          export ANDROID_AVD_HOME="$RUNNER_TEMP/lab-avds"
+          mkdir -p "$ANDROID_USER_HOME" "$ANDROID_AVD_HOME"
+          adb start-server
+          echo no | "$tools/avdmanager" create avd --force --name lab-fixture --package "$image" \
+            --path "$ANDROID_AVD_HOME/lab-fixture.avd"
+          "$ANDROID_HOME/emulator/emulator" -avd lab-fixture -port 5554 -no-window -no-audio \
+            -no-snapshot -no-boot-anim -gpu swiftshader_indirect > emulator.log 2>&1 &
+          emulator_pid=$!
+          bash fixtures/android/build.sh build/android
+          timeout 420 bash -c 'until [[ "$(adb -s emulator-5554 shell getprop sys.boot_completed 2>/dev/null | tr -d "\r")" == 1 ]]; do kill -0 "$1" || exit 1; sleep 2; done' bash "$emulator_pid"
+          adb -s emulator-5554 shell input keyevent KEYCODE_WAKEUP
+          adb -s emulator-5554 shell wm dismiss-keyguard
+          echo "LAB_DEVICE=emulator-5554" >> "$GITHUB_ENV"
+      - name: Mint a fresh session token
+        shell: bash
+        run: |
+          python - <<'PY'
+          import hashlib, os, pathlib, secrets
+          tmp = pathlib.Path(os.environ["RUNNER_TEMP"])
+          token = secrets.token_hex(32)
+          (tmp / "ui.token").write_text(token)
+          (tmp / "ui.token.sha256").write_text(hashlib.sha256(token.encode()).hexdigest())
+          os.chmod(tmp / "ui.token", 0o600)
+          PY
+          echo "UI_TOKEN_SHA256=$(cat "$RUNNER_TEMP/ui.token.sha256")" >> "$GITHUB_ENV"
+      - name: Start the unattended client
+        shell: bash
+        run: |
+          mkdir -p evidence
+          python client/drive.py \
+            --wait-connection "$RUNNER_TEMP/ui-session-*/connection.json" \
+            --token-file "$RUNNER_TEMP/ui.token" \
+            --evidence evidence > evidence/client.log 2>&1 &
+          echo $! > evidence/client.pid
+      - name: Open the live UI session
+        uses: ui-test-actions/ui-test-actions@v4.4.2
+        with:
+          target: android
+          token-sha256: ${{ env.UI_TOKEN_SHA256 }}
+          duration-minutes: '8'
+          file-exchange: '1'
+          device: ${{ env.LAB_DEVICE }}
+          app-ids: dev.lab.fixture
+          app-installs: >-
+            {"dev.lab.fixture":"${{ github.workspace }}/build/android/fixture.apk"}
+          launch: |
+            adb -s "$LAB_DEVICE" install -r build/android/fixture.apk
+            adb -s "$LAB_DEVICE" shell am start -W -n dev.lab.fixture/.MainActivity
+          ready: |
+            adb -s "$LAB_DEVICE" shell dumpsys activity activities | grep -q 'mResumedActivity.*dev.lab.fixture\|topResumedActivity.*dev.lab.fixture'
+      - name: Assert the client result
+        if: always()
+        shell: bash
+        run: |
+          pid=$(cat evidence/client.pid)
+          for _ in $(seq 1 30); do kill -0 "$pid" 2>/dev/null || break; sleep 1; done
+          cat evidence/client.log || true
+          test -f evidence/summary.json
+          python -c "import json,sys; d=json.load(open('evidence/summary.json')); sys.exit(0 if d.get('ok') else 1)"
+      - name: Upload evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: android-evidence
+          path: evidence/
+          if-no-files-found: warn
+          retention-days: 7
