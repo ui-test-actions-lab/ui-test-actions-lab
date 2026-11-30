@@ -1,5 +1,5 @@
 name: upstream-tests
-run-name: upstream unit suite · ${{ matrix.ref }}
+run-name: upstream unit suite
 on:
   push:
     branches: [main]
