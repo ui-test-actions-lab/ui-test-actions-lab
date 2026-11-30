@@ -65,6 +65,11 @@ def connect_with_retry(ui, attempts: int = 60, delay: float = 1.0):
     raise RuntimeError(f"session never answered: {last}")
 
 
+def supports(commands, name: str) -> bool:
+    """Targets differ: a driver may not implement every command the SDK offers."""
+    return any(c == name or c.endswith("." + name) or c.endswith(name) for c in commands)
+
+
 def first_match(ui, selectors, timeout_ms=8000):
     errors = []
     for selector in selectors:
@@ -136,16 +141,31 @@ def main() -> int:
             summary["steps"]["diff_text"] = diff.get("text")
             (evidence / "diff.txt").write_text((diff.get("text") or "") + "\n", encoding="utf-8")
 
-        ui.action("clipboard.set", {"text": UNICODE})
-        summary["steps"]["clipboard_roundtrip"] = ui.action("clipboard.get", {})["result"]["text"] == UNICODE
+        # Optional capabilities: the Android driver has no clipboard or file-exchange
+        # commands. Record those as unsupported instead of failing the whole run, so the
+        # evidence shows what each target actually offers.
+        if supports(commands, "clipboard.set") and supports(commands, "clipboard.get"):
+            ui.action("clipboard.set", {"text": UNICODE})
+            summary["steps"]["clipboard_roundtrip"] = ui.action("clipboard.get", {})["result"]["text"] == UNICODE
+        else:
+            summary["steps"]["clipboard_roundtrip"] = "unsupported"
 
-        name = "lab-" + uuid4().hex[:8] + ".txt"
-        payload = base64.b64encode(UNICODE.encode("utf-8")).decode("ascii")
-        ui.action("files.stage", {"name": name, "base64": payload})
-        summary["steps"]["file_exchange_roundtrip"] = ui.action("files.read", {"name": name})["result"]["base64"] == payload
-        summary["steps"]["file_listed"] = any(
-            item.get("name") == name for item in ui.action("files.list", {})["result"]["entries"]
-        )
+        if supports(commands, "files.stage") and supports(commands, "files.read"):
+            name = "lab-" + uuid4().hex[:8] + ".txt"
+            payload = base64.b64encode(UNICODE.encode("utf-8")).decode("ascii")
+            ui.action("files.stage", {"name": name, "base64": payload})
+            summary["steps"]["file_exchange_roundtrip"] = (
+                ui.action("files.read", {"name": name})["result"]["base64"] == payload
+            )
+            summary["steps"]["file_listed"] = any(
+                item.get("name") == name for item in ui.action("files.list", {})["result"]["entries"]
+            )
+        else:
+            summary["steps"]["file_exchange_roundtrip"] = "unsupported"
+            summary["steps"]["file_listed"] = "unsupported"
+        summary["steps"]["unsupported_optional"] = [
+            name for name in ("clipboard.set", "files.stage") if not supports(commands, name)
+        ]
 
         steps = [
             {"command": "element.focus", "params": {"selector": note}},
